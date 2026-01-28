@@ -1506,7 +1506,12 @@ class RackVisualization:
             self.canvas.config(scrollregion=bbox)
 
 
-if __name__ == "__main__":
+def main():
+    """Main function to run the Rack Visualization application."""
     root = tk.Tk()
     app = RackVisualization(root)
     root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
