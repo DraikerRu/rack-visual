@@ -1,0 +1,3 @@
+networkx>=2.5
+matplotlib>=3.3.0
+Pillow>=8.0.0
