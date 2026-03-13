@@ -1,19 +1,39 @@
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional, Set
 from models import ServerRack, RackUnit
 
 
 class RackManager:
-    """Управление серверными стойками и устройствами"""
+    """Управление серверными стойками и устройствами (оптимизированная версия)"""
 
     def __init__(self):
         self.racks: Dict[str, ServerRack] = {}
         self.rack_positions: Dict[str, Tuple[int, int]] = {}
         self.connections: List[Tuple[str, str, str]] = []
+        self._connections_by_rack: Dict[str, Set[int]] = {}  # Индекс для быстрого поиска
+        self._cache_valid = True
+
+    def _invalidate_cache(self):
+        """Сброс кэша при изменении данных"""
+        self._cache_valid = False
+
+    def _rebuild_connection_index(self):
+        """Перестроение индекса соединений по стойкам"""
+        self._connections_by_rack = {}
+        for idx, conn in enumerate(self.connections):
+            from_rack = conn[0].split(':')[0]
+            to_rack = conn[1].split(':')[0]
+            if from_rack not in self._connections_by_rack:
+                self._connections_by_rack[from_rack] = set()
+            if to_rack not in self._connections_by_rack:
+                self._connections_by_rack[to_rack] = set()
+            self._connections_by_rack[from_rack].add(idx)
+            self._connections_by_rack[to_rack].add(idx)
 
     def add_rack(self, rack_id: str, name: str, location: str = "", height_u: int = 42) -> bool:
         if rack_id in self.racks:
             return False
         self.racks[rack_id] = ServerRack(id=rack_id, name=name, location=location, height_u=height_u)
+        self._invalidate_cache()
         return True
 
     def remove_rack(self, rack_id: str) -> bool:
@@ -21,10 +41,23 @@ class RackManager:
             return False
         del self.racks[rack_id]
         self.rack_positions.pop(rack_id, None)
-        self.connections = [
-            conn for conn in self.connections
-            if rack_id not in conn[0] and rack_id not in conn[1]
-        ]
+        
+        # Оптимизированное удаление соединений через индекс
+        if rack_id in self._connections_by_rack:
+            indices_to_remove = sorted(self._connections_by_rack[rack_id], reverse=True)
+            for idx in indices_to_remove:
+                if 0 <= idx < len(self.connections):
+                    self.connections.pop(idx)
+            del self._connections_by_rack[rack_id]
+        else:
+            # Резервный метод если индекс не построен
+            self.connections = [
+                conn for conn in self.connections
+                if rack_id not in conn[0] and rack_id not in conn[1]
+            ]
+        
+        self._rebuild_connection_index()
+        self._invalidate_cache()
         return True
 
     def get_rack(self, rack_id: str) -> Optional[ServerRack]:
@@ -33,30 +66,60 @@ class RackManager:
     def add_device(self, rack_id: str, unit_number: int, device_name: str,
                    device_type: str, ports: List[str] = None) -> bool:
         rack = self.get_rack(rack_id)
-        return rack.add_device(unit_number, device_name, device_type, ports) if rack else False
+        result = rack.add_device(unit_number, device_name, device_type, ports) if rack else False
+        if result:
+            self._invalidate_cache()
+        return result
 
     def remove_device(self, rack_id: str, unit_number: int) -> bool:
         rack = self.get_rack(rack_id)
         if not rack or unit_number not in rack.units:
             return False
 
-        self.connections = [
-            conn for conn in self.connections
-            if not (conn[0].startswith(f"{rack_id}:{unit_number}:") or
-                    conn[1].startswith(f"{rack_id}:{unit_number}:"))
-        ]
+        prefix = f"{rack_id}:{unit_number}:"
+        
+        # Оптимизированное удаление соединений
+        if rack_id in self._connections_by_rack:
+            indices_to_remove = []
+            for idx in self._connections_by_rack.get(rack_id, set()):
+                if 0 <= idx < len(self.connections):
+                    conn = self.connections[idx]
+                    if conn[0].startswith(prefix) or conn[1].startswith(prefix):
+                        indices_to_remove.append(idx)
+            
+            for idx in sorted(indices_to_remove, reverse=True):
+                self.connections.pop(idx)
+            self._rebuild_connection_index()
+        else:
+            self.connections = [
+                conn for conn in self.connections
+                if not (conn[0].startswith(prefix) or conn[1].startswith(prefix))
+            ]
 
+        self._invalidate_cache()
         return rack.remove_device(unit_number)
 
     def clear_rack(self, rack_id: str) -> bool:
         rack = self.get_rack(rack_id)
         if not rack:
             return False
+        
+        # Оптимизированное удаление всех соединений стойки
+        if rack_id in self._connections_by_rack:
+            indices_to_remove = sorted(self._connections_by_rack[rack_id], reverse=True)
+            for idx in indices_to_remove:
+                if 0 <= idx < len(self.connections):
+                    self.connections.pop(idx)
+            del self._connections_by_rack[rack_id]
+        else:
+            self.connections = [
+                conn for conn in self.connections
+                if rack_id not in conn[0] and rack_id not in conn[1]
+            ]
+        
         rack.units = {}
-        self.connections = [
-            conn for conn in self.connections
-            if rack_id not in conn[0] and rack_id not in conn[1]
-        ]
+        self._rebuild_connection_index()
+        self._invalidate_cache()
         return True
 
     def add_connection(self, from_rack: str, from_unit: int, from_port: str,
@@ -69,8 +132,30 @@ class RackManager:
             return False
 
         conn_id = f"{from_rack}:{from_unit}:{from_port}"
-        self.connections.append((conn_id, f"{to_rack}:{to_unit}:{to_port}", fiber_id))
+        conn_tuple = (conn_id, f"{to_rack}:{to_unit}:{to_port}", fiber_id)
+        self.connections.append(conn_tuple)
+        
+        # Обновление индекса
+        if from_rack not in self._connections_by_rack:
+            self._connections_by_rack[from_rack] = set()
+        if to_rack not in self._connections_by_rack:
+            self._connections_by_rack[to_rack] = set()
+        self._connections_by_rack[from_rack].add(len(self.connections) - 1)
+        self._connections_by_rack[to_rack].add(len(self.connections) - 1)
+        
+        self._invalidate_cache()
         return True
+
+    def get_connections_for_rack(self, rack_id: str) -> List[Tuple[str, str, str]]:
+        """Быстрое получение всех соединений для стойки"""
+        if rack_id not in self._connections_by_rack:
+            return []
+        
+        result = []
+        for idx in self._connections_by_rack[rack_id]:
+            if 0 <= idx < len(self.connections):
+                result.append(self.connections[idx])
+        return result
 
     def get_statistics(self) -> Dict:
         total_racks = len(self.racks)
@@ -104,4 +189,5 @@ class RackManager:
         }
         manager.rack_positions = data.get("rack_positions", {})
         manager.connections = data.get("connections", [])
+        manager._rebuild_connection_index()
         return manager

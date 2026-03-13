@@ -91,7 +91,7 @@ class FiberManager:
         }
 
     @classmethod
-    def from_dict(cls, Dict) -> 'FiberManager':
+    def from_dict(cls, data: Dict) -> 'FiberManager':
         manager = cls()
 
         # Загрузка линий
